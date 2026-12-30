@@ -211,16 +211,17 @@ jobs:
           fi
 
           TURN_KEY_ID="$(jq -r '.result.uid' <<<"$TURN_RESPONSE")"
+          TURN_KEY_SECRET="$(jq -r '.result.secret' <<<"$TURN_RESPONSE")"
 
-          if [[ -z "$TURN_KEY_ID" || "$TURN_KEY_ID" == "null" ]]; then
-            echo "::error::Cloudflare did not return a TURN key ID."
+          if [[ -z "$TURN_KEY_ID" || "$TURN_KEY_ID" == "null" || -z "$TURN_KEY_SECRET" || "$TURN_KEY_SECRET" == "null" ]]; then
+            echo "::error::Cloudflare did not return the TURN key ID and secret."
             exit 1
           fi
 
           {
             echo "CF_ACCOUNT_ID=$CF_ACCOUNT_ID"
             echo "TURN_KEY_ID=$TURN_KEY_ID"
-            echo "CF_API_TOKEN=$CF_API_TOKEN"
+            echo "TURN_KEY_SECRET=$TURN_KEY_SECRET"
           } >> "$GITHUB_ENV"
 
           echo "Cloudflare TURN key created for this session."
@@ -275,7 +276,7 @@ jobs:
             --enable-dual-mode=true \
             --enable-cloudflare-turn=true \
             --cloudflare-turn-token-id="$TURN_KEY_ID" \
-            --cloudflare-turn-api-token="$CF_API_TOKEN" \
+            --cloudflare-turn-api-token="$TURN_KEY_SECRET" \
             --enable-resize=true \
             --basic-auth-user=ubuntu \
             --basic-auth-password="$PASSWORD" \
