@@ -324,17 +324,35 @@ jobs:
           LOCAL_STATUS="$(curl -sS -u "ubuntu:$SELKIES_PASSWORD" --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/ 2>/dev/null || true)"
           echo "Local Selkies HTTP status: $LOCAL_STATUS"
 
+          PUBLIC_HOST="${PUBLIC_URL#https://}"
           status="000"
+          RESOLVED_IP=""
 
           for attempt in {1..90}; do
-            status="$(curl -sS -L \
-              -u "ubuntu:$SELKIES_PASSWORD" \
-              --connect-timeout 10 \
-              --max-time 20 \
-              --max-redirs 5 \
-              -o /dev/null \
-              -w "%{http_code}" \
-              "$PUBLIC_URL/" 2>/dev/null || true)"
+            # First try the runner's normal DNS resolver.
+            RESOLVED_IP="$(getent ahostsv4 "$PUBLIC_HOST" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+
+            # If normal DNS has not learned the newly-created Quick Tunnel hostname,
+            # ask Cloudflare DNS-over-HTTPS directly.
+            if [[ -z "$RESOLVED_IP" ]]; then
+              DNS_JSON="$(curl -fsS --connect-timeout 5 --max-time 10 \
+                --resolve cloudflare-dns.com:443:1.1.1.1 \
+                -H 'accept: application/dns-json' \
+                "https://cloudflare-dns.com/dns-query?name=${PUBLIC_HOST}&type=A" 2>/dev/null || true)"
+              RESOLVED_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<<"$DNS_JSON" 2>/dev/null || true)"
+            fi
+
+            if [[ -n "$RESOLVED_IP" ]]; then
+              status="$(curl -sS -L \
+                --resolve "$PUBLIC_HOST:443:$RESOLVED_IP" \
+                -u "ubuntu:$SELKIES_PASSWORD" \
+                --connect-timeout 10 \
+                --max-time 20 \
+                --max-redirs 5 \
+                -o /dev/null \
+                -w "%{http_code}" \
+                "$PUBLIC_URL/" 2>/dev/null || true)"
+            fi
 
             if [[ "$status" == "200" ]]; then
               break
