@@ -218,6 +218,7 @@ jobs:
             exit 1
           fi
 
+          echo "::add-mask::$TURN_KEY_SECRET"
           {
             echo "CF_ACCOUNT_ID=$CF_ACCOUNT_ID"
             echo "TURN_KEY_ID=$TURN_KEY_ID"
@@ -312,6 +313,7 @@ jobs:
             exit 1
           fi
 
+          echo "::add-mask::$PASSWORD"
           {
             echo "SELKIES_PASSWORD=$PASSWORD"
           } >> "$GITHUB_ENV"
@@ -328,6 +330,7 @@ jobs:
 
           "$HOME/cloudflared" tunnel \
             --no-autoupdate \
+            --protocol http2 \
             --url http://127.0.0.1:8080 \
             > "$HOME/.selkies/logs/cloudflared.log" 2>&1 &
 
@@ -367,10 +370,12 @@ jobs:
 
           status="000"
 
-          for attempt in {1..30}; do
-            status="$(curl -sS \
+          for attempt in {1..90}; do
+            status="$(curl -sS -L \
               -u "ubuntu:$SELKIES_PASSWORD" \
-              --max-time 10 \
+              --connect-timeout 10 \
+              --max-time 20 \
+              --max-redirs 5 \
               -o /dev/null \
               -w "%{http_code}" \
               "$PUBLIC_URL/" 2>/dev/null || true)"
@@ -383,8 +388,11 @@ jobs:
           done
 
           if [[ "$status" != "200" ]]; then
-            echo "::error::Public Selkies URL did not respond."
-            cat "$HOME/.selkies/logs/cloudflared.log" || true
+            echo "::error::Public Selkies URL check failed. Last HTTP status: $status"
+            echo "---- cloudflared log ----"
+            tail -n 100 "$HOME/.selkies/logs/cloudflared.log" || true
+            echo "---- selkies log ----"
+            tail -n 100 "$HOME/.selkies/logs/selkies.log" || true
             exit 1
           fi
 
