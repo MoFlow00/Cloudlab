@@ -71,30 +71,6 @@ jobs:
 
           sudo apt-get install -y "/tmp/${PKG}"
 
-          # Selkies 2.0.0 uses the old Cloudflare TURN credential endpoint.
-          # Cloudflare now serves this endpoint as /generate-ice-servers.
-          # Find the installed module directly. The release package does not
-          # expose the Selkies Python package through the runner's system Python.
-          SELKIES_ICE_CONFIG="$(sudo find /usr /opt -type f -name 'webrtc_ice_config.py' -path '*/selkies/*' 2>/dev/null | head -n 1)"
-          
-          if [[ -z "$SELKIES_ICE_CONFIG" ]]; then
-            echo "::error::Selkies webrtc_ice_config.py was not found after installation."
-            dpkg -L "selkies-$SELKIES_VERSION" | grep -E 'webrtc_ice_config.py|selkies' | head -50 || true
-            exit 1
-          fi
-          
-          echo "Patching Selkies ICE module: $SELKIES_ICE_CONFIG"
-          sudo sed -i \
-            's#https://rtc.live.cloudflare.com/v1/turn/keys/{turn_token_id}/credentials/generate"#https://rtc.live.cloudflare.com/v1/turn/keys/{turn_token_id}/credentials/generate-ice-servers"#' \
-            "$SELKIES_ICE_CONFIG"
-          
-          if ! sudo grep -q 'credentials/generate-ice-servers' "$SELKIES_ICE_CONFIG"; then
-            echo "::error::Cloudflare TURN endpoint patch was not applied."
-            exit 1
-          fi
-          
-          echo "Selkies Cloudflare TURN endpoint patched successfully."
-
           curl -fsSL --retry 5 --retry-all-errors \
             -o "$HOME/cloudflared" \
             "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
@@ -328,18 +304,26 @@ jobs:
           status="000"
           RESOLVED_IP=""
 
+          DNS_DIAGNOSTIC="No DNS-over-HTTPS response received"
+
           for attempt in {1..90}; do
-            # First try the runner's normal DNS resolver.
             RESOLVED_IP="$(getent ahostsv4 "$PUBLIC_HOST" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
 
-            # If normal DNS has not learned the newly-created Quick Tunnel hostname,
-            # ask Cloudflare DNS-over-HTTPS directly.
             if [[ -z "$RESOLVED_IP" ]]; then
               DNS_JSON="$(curl -fsS --connect-timeout 5 --max-time 10 \
                 --resolve cloudflare-dns.com:443:1.1.1.1 \
                 -H 'accept: application/dns-json' \
-                "https://cloudflare-dns.com/dns-query?name=${PUBLIC_HOST}&type=A" 2>/dev/null || true)"
+                "https://cloudflare-dns.com/dns-query?name=${PUBLIC_HOST}&type=A" 2>&1 || true)"
               RESOLVED_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<<"$DNS_JSON" 2>/dev/null || true)"
+              DNS_DIAGNOSTIC="Cloudflare DoH: $(jq -c '{Status,Answer}' <<<"$DNS_JSON" 2>/dev/null || printf '%s' "$DNS_JSON" | tail -c 500)"
+
+              if [[ -z "$RESOLVED_IP" ]]; then
+                GOOGLE_DNS_JSON="$(curl -fsS --connect-timeout 5 --max-time 10 \
+                  --resolve dns.google:443:8.8.8.8 \
+                  "https://dns.google/resolve?name=${PUBLIC_HOST}&type=A" 2>&1 || true)"
+                RESOLVED_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<<"$GOOGLE_DNS_JSON" 2>/dev/null || true)"
+                DNS_DIAGNOSTIC="Google DoH: $(jq -c '{Status,Answer}' <<<"$GOOGLE_DNS_JSON" 2>/dev/null || printf '%s' "$GOOGLE_DNS_JSON" | tail -c 500)"
+              fi
             fi
 
             if [[ -n "$RESOLVED_IP" ]]; then
@@ -364,7 +348,9 @@ jobs:
           if [[ "$status" != "200" ]]; then
             echo "::error::Public Selkies URL check failed. Last HTTP status: $status"
             echo "---- DNS lookup ----"
-            getent ahosts "$(printf '%s' "$PUBLIC_URL" | sed -E 's#https://([^/]+).*#\1#')" || true
+            getent ahosts "$PUBLIC_HOST" || true
+            echo "Last DNS diagnostic: $DNS_DIAGNOSTIC"
+            echo "Resolved IP: ${RESOLVED_IP:-none}"
             echo "---- verbose public request ----"
             curl -v -L -u "ubuntu:$SELKIES_PASSWORD" --connect-timeout 10 --max-time 20 "$PUBLIC_URL/" -o /dev/null 2>&1 || true
             echo "---- cloudflared log ----"
@@ -381,8 +367,8 @@ jobs:
             echo "Project     : Selkies"
             echo "Linux       : Ubuntu"
             echo "Desktop     : XFCE4"
-            echo "Transport   : WebRTC"
-            echo "Media Relay : Cloudflare Calls TURN"
+            echo "Transport   : WebSockets"
+            echo "Media Relay : Not required"
             echo "Encoder     : H.264 software"
             echo "Resolution  : Dynamic / browser fitted"
             echo "Status      : ONLINE"
@@ -391,8 +377,7 @@ jobs:
             echo "Username    : ubuntu"
             echo "Password    : $SELKIES_PASSWORD"
             echo
-            echo "Open the URL. WebRTC is the default transport."
-            echo "WebSocket fallback is available from the Selkies menu."
+            echo "Open the URL to connect using WebSockets."
             echo "========================================"
           } | tee /tmp/connection.txt
 
