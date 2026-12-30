@@ -283,7 +283,6 @@ jobs:
 
           "$HOME/cloudflared" tunnel \
             --no-autoupdate \
-            --protocol http2 \
             --url http://127.0.0.1:8080 \
             > "$HOME/.selkies/logs/cloudflared.log" 2>&1 &
 
@@ -321,6 +320,10 @@ jobs:
             exit 1
           }
 
+          echo "Checking local Selkies endpoint before testing the public tunnel..."
+          LOCAL_STATUS="$(curl -sS -u "ubuntu:$SELKIES_PASSWORD" --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/ 2>/dev/null || true)"
+          echo "Local Selkies HTTP status: $LOCAL_STATUS"
+
           status="000"
 
           for attempt in {1..90}; do
@@ -342,10 +345,14 @@ jobs:
 
           if [[ "$status" != "200" ]]; then
             echo "::error::Public Selkies URL check failed. Last HTTP status: $status"
+            echo "---- DNS lookup ----"
+            getent ahosts "$(printf '%s' "$PUBLIC_URL" | sed -E 's#https://([^/]+).*#\1#')" || true
+            echo "---- verbose public request ----"
+            curl -v -L -u "ubuntu:$SELKIES_PASSWORD" --connect-timeout 10 --max-time 20 "$PUBLIC_URL/" -o /dev/null 2>&1 || true
             echo "---- cloudflared log ----"
-            tail -n 100 "$HOME/.selkies/logs/cloudflared.log" || true
+            tail -n 150 "$HOME/.selkies/logs/cloudflared.log" || true
             echo "---- selkies log ----"
-            tail -n 100 "$HOME/.selkies/logs/selkies.log" || true
+            tail -n 150 "$HOME/.selkies/logs/selkies.log" || true
             exit 1
           fi
 
