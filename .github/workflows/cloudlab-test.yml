@@ -1,5 +1,5 @@
 - name: Start Cloudflare Quick Tunnel for signaling
-        run: |
+          run: |
           set -Eeuo pipefail
 
           echo "Checking local Selkies endpoint before testing the public tunnel..."
