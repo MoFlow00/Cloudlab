@@ -183,50 +183,6 @@ jobs:
 
           echo "CloudLab Project Lab installed. Hugging Face sync is enabled when its GitHub secrets are configured."
 
-      - name: Create temporary Cloudflare TURN key
-        env:
-          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -Eeuo pipefail
-
-          if [[ -z "$CF_ACCOUNT_ID" || -z "$CF_API_TOKEN" ]]; then
-            echo "::error::Missing CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN repository secrets."
-            echo "::error::WebRTC needs Cloudflare Calls TURN for the GitHub-hosted runner."
-            echo "::error::The API token needs Calls Write permission."
-            exit 1
-          fi
-
-          TURN_RESPONSE="$(curl -fsS --retry 5 --retry-all-errors \
-            -X POST \
-            "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/calls/turn_keys" \
-            -H "Authorization: Bearer ${CF_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d '{"name":"CloudLab ephemeral WebRTC"}')"
-
-          if [[ "$(jq -r '.success' <<<"$TURN_RESPONSE")" != "true" ]]; then
-            echo "::error::Cloudflare TURN key creation failed."
-            jq -c '.errors' <<<"$TURN_RESPONSE" || true
-            exit 1
-          fi
-
-          TURN_KEY_ID="$(jq -r '.result.uid' <<<"$TURN_RESPONSE")"
-          TURN_KEY_SECRET="$(jq -r '.result.secret' <<<"$TURN_RESPONSE")"
-
-          if [[ -z "$TURN_KEY_ID" || "$TURN_KEY_ID" == "null" || -z "$TURN_KEY_SECRET" || "$TURN_KEY_SECRET" == "null" ]]; then
-            echo "::error::Cloudflare did not return the TURN key ID and secret."
-            exit 1
-          fi
-
-          echo "::add-mask::$TURN_KEY_SECRET"
-          {
-            echo "CF_ACCOUNT_ID=$CF_ACCOUNT_ID"
-            echo "TURN_KEY_ID=$TURN_KEY_ID"
-            echo "TURN_KEY_SECRET=$TURN_KEY_SECRET"
-          } >> "$GITHUB_ENV"
-
-          echo "Cloudflare TURN key created for this session."
-
       - name: Add CloudLab tools launcher to XFCE menu
         run: |
           set -Eeuo pipefail
@@ -273,11 +229,8 @@ jobs:
             --session=xfce \
             --public \
             --port=8080 \
-            --mode=webrtc \
-            --enable-dual-mode=true \
-            --enable-cloudflare-turn=true \
-            --cloudflare-turn-token-id="$TURN_KEY_ID" \
-            --cloudflare-turn-api-token="$TURN_KEY_SECRET" \
+            --mode=websockets \
+            --enable-dual-mode=false \
             --enable-resize=true \
             --basic-auth-user=ubuntu \
             --basic-auth-password="$PASSWORD" \
@@ -442,14 +395,6 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          if [[ -n "${TURN_KEY_ID:-}" && -n "${CF_ACCOUNT_ID:-}" && -n "${CF_API_TOKEN:-}" ]]; then
-            curl -fsS --retry 3 \
-              -X DELETE \
-              "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/calls/turn_keys/${TURN_KEY_ID}" \
-              -H "Authorization: Bearer ${CF_API_TOKEN}" \
-              -o /dev/null || true
-          fi
-
           pkill -f selkies-session >/dev/null 2>&1 || true
           pkill -f selkies >/dev/null 2>&1 || true
           pkill -f xfce4 >/dev/null 2>&1 || true
