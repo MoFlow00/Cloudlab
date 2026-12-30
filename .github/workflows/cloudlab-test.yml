@@ -1,0 +1,154 @@
+- name: Start Cloudflare Quick Tunnel for signaling
+        run: |
+          set -Eeuo pipefail
+
+          echo "Checking local Selkies endpoint before testing the public tunnel..."
+          LOCAL_STATUS="$(curl -sS -u "ubuntu:$SELKIES_PASSWORD" --max-time 10 -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/ 2>/dev/null || true)"
+          echo "Local Selkies HTTP status: $LOCAL_STATUS"
+
+          PUBLIC_URL=""
+          PUBLIC_HOST=""
+          status="000"
+          RESOLVED_IP=""
+          DNS_DIAGNOSTIC="No DNS-over-HTTPS response received"
+
+          for tunnel_attempt in 1 2 3; do
+            echo "Starting Cloudflare Quick Tunnel (attempt ${tunnel_attempt}/3)..."
+            rm -f "$HOME/.selkies/logs/cloudflared.log"
+
+            "$HOME/cloudflared" tunnel \
+              --no-autoupdate \
+              --url http://127.0.0.1:8080 \
+              > "$HOME/.selkies/logs/cloudflared.log" 2>&1 &
+
+            echo $! > "$HOME/.selkies/cloudflared.pid"
+
+            PUBLIC_URL=""
+            CONNECTED="false"
+
+            for attempt in {1..30}; do
+              CLEAN_LOG="$(sed -E $'s/\x1B\\[[0-9;?]*[ -/]*[@-~]//g' \
+                "$HOME/.selkies/logs/cloudflared.log" 2>/dev/null || true)"
+
+              PUBLIC_URL="$(printf '%s\n' "$CLEAN_LOG" \
+                | grep -aEo 'https://[A-Za-z0-9.-]+\.trycloudflare\.com' \
+                | tail -n 1 || true)"
+
+              if printf '%s\n' "$CLEAN_LOG" | grep -q "Registered tunnel connection"; then
+                CONNECTED="true"
+              fi
+
+              if [[ -n "$PUBLIC_URL" && "$CONNECTED" == "true" ]]; then
+                break
+              fi
+
+              if ! kill -0 "$(cat "$HOME/.selkies/cloudflared.pid")" 2>/dev/null; then
+                echo "::warning::Cloudflare Tunnel stopped unexpectedly on attempt ${tunnel_attempt}."
+                break
+              fi
+
+              sleep 2
+            done
+
+            if [[ -z "$PUBLIC_URL" ]]; then
+              echo "::warning::Cloudflare public URL was not created on attempt ${tunnel_attempt}."
+              kill "$(cat "$HOME/.selkies/cloudflared.pid")" 2>/dev/null || true
+              sleep 2
+              continue
+            fi
+
+            echo "Tunnel registered ($PUBLIC_URL). Waiting 12s for DNS propagation to avoid NXDOMAIN caching..."
+            sleep 12
+
+            PUBLIC_HOST="${PUBLIC_URL#https://}"
+            status="000"
+            RESOLVED_IP=""
+
+            for attempt in {1..20}; do
+              DNS_JSON="$(curl -fsS --connect-timeout 5 --max-time 10 \
+                --resolve cloudflare-dns.com:443:1.1.1.1 \
+                -H 'accept: application/dns-json' \
+                "https://cloudflare-dns.com/dns-query?name=${PUBLIC_HOST}&type=A" 2>&1 || true)"
+              RESOLVED_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<<"$DNS_JSON" 2>/dev/null || true)"
+              DNS_DIAGNOSTIC="Cloudflare DoH: $(jq -c '{Status,Answer}' <<<"$DNS_JSON" 2>/dev/null || printf '%s' "$DNS_JSON" | tail -c 500)"
+
+              if [[ -z "$RESOLVED_IP" ]]; then
+                GOOGLE_DNS_JSON="$(curl -fsS --connect-timeout 5 --max-time 10 \
+                  --resolve dns.google:443:8.8.8.8 \
+                  "https://dns.google/resolve?name=${PUBLIC_HOST}&type=A" 2>&1 || true)"
+                RESOLVED_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<<"$GOOGLE_DNS_JSON" 2>/dev/null || true)"
+                DNS_DIAGNOSTIC="Google DoH: $(jq -c '{Status,Answer}' <<<"$GOOGLE_DNS_JSON" 2>/dev/null || printf '%s' "$GOOGLE_DNS_JSON" | tail -c 500)"
+              fi
+
+              if [[ -z "$RESOLVED_IP" ]]; then
+                RESOLVED_IP="$(getent ahostsv4 "$PUBLIC_HOST" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+              fi
+
+              if [[ -n "$RESOLVED_IP" ]]; then
+                status="$(curl -sS -L \
+                  --resolve "$PUBLIC_HOST:443:$RESOLVED_IP" \
+                  -u "ubuntu:$SELKIES_PASSWORD" \
+                  --connect-timeout 10 \
+                  --max-time 20 \
+                  --max-redirs 5 \
+                  -o /dev/null \
+                  -w "%{http_code}" \
+                  "$PUBLIC_URL/" 2>/dev/null || true)"
+              fi
+
+              if [[ "$status" == "200" ]]; then
+                break
+              fi
+
+              sleep 2
+            done
+
+            if [[ "$status" == "200" ]]; then
+              break
+            fi
+
+            echo "::warning::Attempt ${tunnel_attempt} failed (HTTP: ${status}, DNS: ${DNS_DIAGNOSTIC}). Retrying with a fresh tunnel..."
+            kill "$(cat "$HOME/.selkies/cloudflared.pid")" 2>/dev/null || true
+            sleep 3
+          done
+
+          if [[ "$status" != "200" ]]; then
+            echo "::error::Public Selkies URL check failed after 3 tunnel attempts. Last HTTP status: $status"
+            echo "---- DNS lookup ----"
+            getent ahosts "$PUBLIC_HOST" || true
+            echo "Last DNS diagnostic: $DNS_DIAGNOSTIC"
+            echo "Resolved IP: ${RESOLVED_IP:-none}"
+            echo "---- verbose public request ----"
+            curl -v -L -u "ubuntu:$SELKIES_PASSWORD" --connect-timeout 10 --max-time 20 "$PUBLIC_URL/" -o /dev/null 2>&1 || true
+            echo "---- cloudflared log ----"
+            tail -n 150 "$HOME/.selkies/logs/cloudflared.log" || true
+            echo "---- selkies log ----"
+            tail -n 150 "$HOME/.selkies/logs/selkies.log" || true
+            exit 1
+          fi
+
+          {
+            echo "========================================"
+            echo "CLOUDLAB IS READY"
+            echo "========================================"
+            echo "Project     : Selkies"
+            echo "Linux       : Ubuntu"
+            echo "Desktop     : XFCE4"
+            echo "Transport   : WebSockets"
+            echo "Media Relay : Not required"
+            echo "Encoder     : H.264 software"
+            echo "Resolution  : Dynamic / browser fitted"
+            echo "Status      : ONLINE"
+            echo
+            echo "Public URL  : $PUBLIC_URL/"
+            echo "Username    : ubuntu"
+            echo "Password    : $SELKIES_PASSWORD"
+            echo
+            echo "Open the URL to connect using WebSockets."
+            echo "========================================"
+          } | tee /tmp/connection.txt
+
+          {
+            echo "### CLOUDLAB DESKTOP"
+            cat /tmp/connection.txt
+          } >> "$GITHUB_STEP_SUMMARY"
